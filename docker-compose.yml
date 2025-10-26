@@ -1,0 +1,126 @@
+version: '3.8'
+
+services:
+  # Eclipse Mosquitto MQTT Broker
+  mqtt-broker:
+    image: eclipse-mosquitto:2.0
+    container_name: nanomed-mqtt
+    ports:
+      - "1883:1883"
+      - "9001:9001"
+    volumes:
+      - ./mosquitto/config:/mosquitto/config
+      - ./mosquitto/data:/mosquitto/data
+      - ./mosquitto/log:/mosquitto/log
+    networks:
+      - nanomed-network
+    restart: unless-stopped
+
+  # Grafana for visualization
+  grafana:
+    image: grafana/grafana:latest
+    container_name: nanomed-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_INSTALL_PLUGINS=grafana-mqtt-datasource
+    volumes:
+      - grafana-storage:/var/lib/grafana
+      - ./grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./grafana/datasources:/etc/grafana/provisioning/datasources
+    networks:
+      - nanomed-network
+    depends_on:
+      - mqtt-broker
+    restart: unless-stopped
+
+  # InfluxDB for time-series data
+  influxdb:
+    image: influxdb:2.7
+    container_name: nanomed-influxdb
+    ports:
+      - "8086:8086"
+    environment:
+      - DOCKER_INFLUXDB_INIT_MODE=setup
+      - DOCKER_INFLUXDB_INIT_USERNAME=admin
+      - DOCKER_INFLUXDB_INIT_PASSWORD=adminpass
+      - DOCKER_INFLUXDB_INIT_ORG=nanomed
+      - DOCKER_INFLUXDB_INIT_BUCKET=production
+      - DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=nanomed-token-2024
+    volumes:
+      - influxdb-storage:/var/lib/influxdb2
+    networks:
+      - nanomed-network
+    restart: unless-stopped
+
+  # OPC-UA Server Simulator
+  opcua-server:
+    image: python:3.11-slim
+    container_name: nanomed-opcua
+    working_dir: /app
+    command: python opcua_server.py
+    volumes:
+      - ./src:/app
+    ports:
+      - "4840:4840"
+    networks:
+      - nanomed-network
+    depends_on:
+      - mqtt-broker
+    restart: unless-stopped
+    environment:
+      - MQTT_BROKER=mqtt-broker
+      - MQTT_PORT=1883
+
+  # PLC Simulator
+  plc-simulator:
+    image: python:3.11-slim
+    container_name: nanomed-plc
+    working_dir: /app
+    command: sh -c "pip install -q paho-mqtt && python plc_simulator.py"
+    volumes:
+      - ./src:/app
+    networks:
+      - nanomed-network
+    depends_on:
+      - mqtt-broker
+      - influxdb
+    restart: unless-stopped
+    environment:
+      - MQTT_BROKER=mqtt-broker
+      - MQTT_PORT=1883
+      - INFLUX_URL=http://influxdb:8086
+      - INFLUX_TOKEN=nanomed-token-2024
+      - INFLUX_ORG=nanomed
+      - INFLUX_BUCKET=production
+
+  # MQTT to InfluxDB Bridge
+  mqtt-influx-bridge:
+    image: python:3.11-slim
+    container_name: nanomed-bridge
+    working_dir: /app
+    command: sh -c "pip install -q paho-mqtt influxdb-client && python mqtt_influx_bridge.py"
+    volumes:
+      - ./src:/app
+    networks:
+      - nanomed-network
+    depends_on:
+      - mqtt-broker
+      - influxdb
+    restart: unless-stopped
+    environment:
+      - MQTT_BROKER=mqtt-broker
+      - MQTT_PORT=1883
+      - INFLUX_URL=http://influxdb:8086
+      - INFLUX_TOKEN=nanomed-token-2024
+      - INFLUX_ORG=nanomed
+      - INFLUX_BUCKET=production
+
+networks:
+  nanomed-network:
+    driver: bridge
+
+volumes:
+  grafana-storage:
+  influxdb-storage:
